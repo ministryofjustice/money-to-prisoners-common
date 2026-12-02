@@ -187,6 +187,40 @@ class GetConnectionTestCase(SimpleTestCase):
 
         self._test_failure()
 
+    def expire_access_token(self):
+        expired_yesterday = (
+            datetime.datetime.now() - datetime.timedelta(days=1) - datetime.datetime(1970, 1, 1)
+        ).total_seconds()
+        self.request.user.token['expires_at'] = expired_yesterday
+
+    @responses.activate
+    def test_expired_refresh_token_raises_unauthorized(self):
+        # the api's response once a refresh token has expired or been revoked
+        self.expire_access_token()
+        responses.add(
+            responses.POST,
+            api_client.get_request_token_url(),
+            status=400,
+            json={'error': 'invalid_grant', 'error_description': 'Invalid grant'},
+        )
+
+        self._test_failure()
+
+    @responses.activate
+    def test_other_refresh_token_errors_are_not_treated_as_signed_out(self):
+        # for example, if this app's client credentials were wrong
+        self.expire_access_token()
+        responses.add(
+            responses.POST,
+            api_client.get_request_token_url(),
+            status=400,
+            json={'error': 'invalid_client'},
+        )
+
+        with self.assertRaises(Exception) as context:
+            self._test_success()
+        self.assertNotIsInstance(context.exception, Unauthorized)
+
     @responses.activate
     def test_invalid_access_token_raises_unauthorized(self):
         # mock the response, return 401

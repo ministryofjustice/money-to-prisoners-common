@@ -1,6 +1,12 @@
 from django.conf import settings
 from opencensus.ext.azure.log_exporter import AzureLogHandler
 from opencensus.ext.azure.trace_exporter import AzureExporter
+from sentry_sdk.integrations.logging import ignore_logger
+
+# the exporter logs an error whenever Application Insights refuses a record (for example, a url
+# longer than it accepts); that is not a fault in the service and nothing can be done about it
+# at the time, so it is kept out of Sentry; it is still logged
+ignore_logger('opencensus.ext.azure.common.transport')
 
 
 def tagging_processor(envelope):
