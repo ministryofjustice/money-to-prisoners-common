@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.utils.translation import get_language
-from oauthlib.oauth2 import LegacyApplicationClient
+from oauthlib.oauth2 import InvalidGrantError, LegacyApplicationClient
 import requests
 from requests.auth import HTTPBasicAuth
 from requests_oauthlib import OAuth2Session
@@ -78,6 +78,27 @@ class MoJOAuth2Session(LocalisedOAuth2Session):
             url = urljoin(self.base_url, url)
         kwargs.setdefault('timeout', 30)
         return super().request(method, url, data=data, headers=headers, **kwargs)
+
+    def refresh_token(self, token_url, *args, **kwargs):
+        # the api refuses to refresh a token once the refresh token has expired or been revoked,
+        # which happens when someone returns to a page they left open for a long time:
+        # they need to sign in again, which `Unauthorized` leads to, rather than see an error page
+        try:
+            return super().refresh_token(token_url, *args, **kwargs)
+        except HttpClientError as e:
+            if e.response is not None and e.response.status_code == 400 and is_invalid_grant(e.response):
+                raise create_http_exception(e.response, Unauthorized) from e
+            raise
+        except InvalidGrantError as e:
+            raise Unauthorized('Refresh token rejected', content=None) from e
+
+
+def is_invalid_grant(response):
+    try:
+        content = response.json()
+    except ValueError:
+        return False
+    return isinstance(content, dict) and content.get('error') == 'invalid_grant'
 
 
 def authenticate(username, password):
