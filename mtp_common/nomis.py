@@ -111,24 +111,25 @@ def request_retry(
 
 class AuthenticatedRetry(Retry):
     """
-    A subclass of Retry that deletes the HMPPS Auth token from the cache and instructs
-    the caller to retry again if the status code of the response is 401.
+    A subclass of Retry that deletes the HMPPS Auth token from the cache after a 401
+    and can retry the request with a fresh token.
 
     This is to cache the (hopefully) rare case where the cached token is not valid.
     """
-    def __init__(self, connector, *args, **kwargs):
+    def __init__(self, connector, *args, retry_on_unauthorized=True, **kwargs):
         self.connector = connector
+        self.retry_on_unauthorized = retry_on_unauthorized
         super().__init__(*args, **kwargs)
 
     def should_retry(self, exception=None, response=None):
         """
-        If we haven't retried yet and response.status_code == 401, delete the cached token and retry again.
+        Invalidate the cached token after an initial 401 before deciding whether to retry.
         """
         if self.retry_count == 0:
             if response is not None and response.status_code == 401:
                 logger.warning('Deleting the cached HMPPS Auth token because of a 401 response')
                 cache.delete(self.connector.TOKEN_CACHE_KEY)
-                return True
+                return self.retry_on_unauthorized
         return super().should_retry(exception=exception, response=response)
 
     def before_retrying(self, request_kwargs):
@@ -173,7 +174,7 @@ class Connector:
             'Authorization': f'Bearer {bearer_token}',
         }
 
-    def request(self, verb, path, params=None, json=None, timeout=30, retries=0, session=None):
+    def request(self, verb, path, params=None, json=None, timeout=30, retries=0, session=None, allow_redirects=True):
         """
         Makes a request call to Prison API (i.e. NOMIS).
         You probably want to use the `get` or the `post` methods instead.
@@ -190,9 +191,12 @@ class Connector:
             timeout=timeout,
             params=params,
             json=json,
+            allow_redirects=allow_redirects,
         )
 
         response.raise_for_status()
+        if not allow_redirects and 300 <= response.status_code < 400:
+            raise requests.HTTPError('Unexpected redirect from Prison API', response=response)
 
         if response.status_code != requests.codes.no_content:
             return response.json()
@@ -213,11 +217,13 @@ class Connector:
             }
         return self.request('get', path, params=params, timeout=timeout, retries=retries, session=session)
 
-    def post(self, path, data=None, timeout=30, retries=0, session=None):
+    def post(self, path, data=None, timeout=30, retries=0, session=None, allow_redirects=True):
         """
         Makes a POST request to Prison API (i.e. NOMIS).
         """
-        return self.request('post', path, json=data, timeout=timeout, retries=retries, session=session)
+        return self.request(
+            'post', path, json=data, timeout=timeout, retries=retries, session=session, allow_redirects=allow_redirects,
+        )
 
     def _get_new_token_data(self):
         """
@@ -324,7 +330,10 @@ def get_transaction_history(prison_id, prisoner_number, account_code,
 
 def create_transaction(prison_id, prisoner_number, amount, record_id,
                        description, transaction_type, retries=0, session=None):
-
+    """Create a transaction. Cashbook credit writes cannot retry ambiguous failures."""
+    is_credit = transaction_type == 'MTDS'
+    if is_credit:
+        retries = AuthenticatedRetry(connector, 0, retry_on_unauthorized=False)
     data = {
         'type': transaction_type,
         'description': description,
@@ -339,6 +348,18 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
         ),
         data,
         retries=retries,
+        session=session,
+        allow_redirects=not is_credit,
+    )
+
+
+def get_transaction_by_client_unique_ref(prison_id, prisoner_number, record_id, session=None):
+    return connector.get(
+        '/prison/{prison_id}/offenders/{prisoner_number}/transactions/{record_id}'.format(
+            prison_id=quote_plus(prison_id),
+            prisoner_number=quote_plus(prisoner_number),
+            record_id=quote_plus(str(record_id)),
+        ),
         session=session,
     )
 
