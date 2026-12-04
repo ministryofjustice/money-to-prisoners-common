@@ -1,11 +1,17 @@
 import datetime
 import json
+import socket
+from unittest import mock
 
 from django.conf import settings
 from django.core import cache as django_cache
 from django.test import SimpleTestCase, override_settings
+import requests
+from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError
 import responses
+from urllib3.exceptions import ProtocolError
+from urllib3.util.retry import Retry as TransportRetry
 
 from mtp_common import nomis
 from mtp_common.auth import urljoin
@@ -488,7 +494,8 @@ class CreateTransactionTestCase(BaseTestCase):
 
     def test_does_not_retry_an_ambiguous_post_failure(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
-        for failure in (408, 500, 502, 503, 504, ConnectionError()):
+        connection_reset = ConnectionError(ProtocolError('Connection aborted', ConnectionResetError()))
+        for failure in (408, 500, 502, 503, 504, connection_reset):
             with self.subTest(failure=failure), responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
                 django_cache.cache.delete(nomis.Connector.TOKEN_CACHE_KEY)
                 self._mock_successful_auth_request(rsps)
@@ -518,6 +525,25 @@ class CreateTransactionTestCase(BaseTestCase):
             with self.assertRaises(nomis.CreditTransactionNotSent):
                 nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
             self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
+
+    def test_connection_refusal_and_dns_failure_are_classified_as_unsent(self):
+        django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'test-token')
+        for error in (ConnectionRefusedError(), socket.gaierror()):
+            with self.subTest(error=error), requests.Session() as session, mock.patch(
+                'urllib3.util.connection.create_connection', side_effect=error,
+            ) as connect:
+                session.trust_env = False
+                with self.assertRaises(nomis.CreditTransactionNotSent):
+                    nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+                connect.assert_called_once()
+
+    def test_transport_that_can_retry_posts_is_rejected_before_it_sends(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with requests.Session() as session, responses.RequestsMock() as rsps:
+            session.mount(url, HTTPAdapter(max_retries=TransportRetry(total=1, allowed_methods=None)))
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+            self.assertEqual(len(rsps.calls), 0)
 
     def test_does_not_follow_a_redirect_that_would_replay_the_post(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')

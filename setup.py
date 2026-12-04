@@ -19,6 +19,7 @@ install_requires = [
     'notifications-python-client>=10,<13',
     'requests~=2.32',
     'requests-oauthlib~=2.0',
+    'urllib3>=1.26,<3',
     'slumber>=0.7,<0.8',
     'selenium~=4.38',
     'cryptography>=46',
