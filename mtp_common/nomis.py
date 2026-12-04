@@ -21,11 +21,15 @@ import warnings
 from django.conf import settings
 from django.core.cache import cache
 import requests
-from requests.exceptions import ConnectionError
+from requests.exceptions import ConnectionError, ConnectTimeout, RequestException
 
 from mtp_common.auth import urljoin
 
 logger = logging.getLogger('mtp')
+
+
+class CreditTransactionNotSent(RequestException):
+    """The credit POST could not reach Prison API."""
 
 
 class Retry:
@@ -174,7 +178,10 @@ class Connector:
             'Authorization': f'Bearer {bearer_token}',
         }
 
-    def request(self, verb, path, params=None, json=None, timeout=30, retries=0, session=None, allow_redirects=True):
+    def request(
+        self, verb, path, params=None, json=None, timeout=30, retries=0, session=None,
+        allow_redirects=True, headers=None,
+    ):
         """
         Makes a request call to Prison API (i.e. NOMIS).
         You probably want to use the `get` or the `post` methods instead.
@@ -187,7 +194,7 @@ class Connector:
             urljoin(self.base_url, path, trailing_slash=False),
             retries=retries,
             session=session,
-            headers=self.build_request_api_headers(),
+            headers=self.build_request_api_headers() if headers is None else headers,
             timeout=timeout,
             params=params,
             json=json,
@@ -217,13 +224,11 @@ class Connector:
             }
         return self.request('get', path, params=params, timeout=timeout, retries=retries, session=session)
 
-    def post(self, path, data=None, timeout=30, retries=0, session=None, allow_redirects=True):
+    def post(self, path, data=None, timeout=30, retries=0, session=None):
         """
         Makes a POST request to Prison API (i.e. NOMIS).
         """
-        return self.request(
-            'post', path, json=data, timeout=timeout, retries=retries, session=session, allow_redirects=allow_redirects,
-        )
+        return self.request('post', path, json=data, timeout=timeout, retries=retries, session=session)
 
     def _get_new_token_data(self):
         """
@@ -331,9 +336,6 @@ def get_transaction_history(prison_id, prisoner_number, account_code,
 def create_transaction(prison_id, prisoner_number, amount, record_id,
                        description, transaction_type, retries=0, session=None):
     """Create a transaction. Cashbook credit writes cannot retry ambiguous failures."""
-    is_credit = transaction_type == 'MTDS'
-    if is_credit:
-        retries = AuthenticatedRetry(connector, 0, retry_on_unauthorized=False)
     data = {
         'type': transaction_type,
         'description': description,
@@ -341,16 +343,24 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
         'client_transaction_id': str(record_id),
         'client_unique_ref': str(record_id)
     }
-    return connector.post(
-        '/prison/{prison_id}/offenders/{prisoner_number}/transactions'.format(
-            prison_id=quote_plus(prison_id),
-            prisoner_number=quote_plus(prisoner_number)
-        ),
-        data,
-        retries=retries,
-        session=session,
-        allow_redirects=not is_credit,
+    path = '/prison/{prison_id}/offenders/{prisoner_number}/transactions'.format(
+        prison_id=quote_plus(prison_id), prisoner_number=quote_plus(prisoner_number),
     )
+    if transaction_type != 'MTDS':
+        return connector.post(path, data, retries=retries, session=session)
+
+    try:
+        headers = connector.build_request_api_headers()
+    except (RequestException, KeyError, TypeError, ValueError) as exc:
+        raise CreditTransactionNotSent('Could not authenticate the NOMIS credit request') from exc
+
+    try:
+        return connector.request(
+            'post', path, json=data, retries=AuthenticatedRetry(connector, 0, retry_on_unauthorized=False),
+            session=session, allow_redirects=False, headers=headers,
+        )
+    except ConnectTimeout as exc:
+        raise CreditTransactionNotSent('Timed out connecting to Prison API before sending the credit') from exc
 
 
 def get_transaction_by_client_unique_ref(prison_id, prisoner_number, record_id, session=None):

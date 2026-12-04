@@ -4,7 +4,7 @@ import json
 from django.conf import settings
 from django.core import cache as django_cache
 from django.test import SimpleTestCase, override_settings
-from requests.exceptions import ConnectionError, HTTPError
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError
 import responses
 
 from mtp_common import nomis
@@ -502,6 +502,22 @@ class CreateTransactionTestCase(BaseTestCase):
                     nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
 
                 self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
+
+    def test_authentication_failure_is_classified_before_the_credit_post(self):
+        with responses.RequestsMock() as rsps:
+            rsps.add(responses.POST, nomis.connector.hmpps_auth_token_url, status=401)
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS')
+            self.assertEqual(len(rsps.calls), 1)
+
+    def test_connect_timeout_is_classified_as_unsent_and_is_not_retried(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.POST, url, body=ConnectTimeout())
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+            self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
 
     def test_does_not_follow_a_redirect_that_would_replay_the_post(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
