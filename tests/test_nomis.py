@@ -580,6 +580,19 @@ class CreateTransactionTestCase(BaseTestCase):
             self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
             self.assertEqual(rsps.calls[-1].request.headers['Authorization'], 'Bearer new-token')
 
+    def test_verified_invalid_token_releases_credit_without_retrying_the_post(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'old-token')
+        with responses.RequestsMock() as rsps:
+            rsps.add(responses.POST, url, status=401, headers={
+                'WWW-Authenticate': 'Bearer error="invalid_token", error_description="Token expired, refresh required"',
+            })
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+
+            self.assertEqual([call.request.url for call in rsps.calls], [url])
+            self.assertIsNone(django_cache.cache.get(nomis.Connector.TOKEN_CACHE_KEY))
+
     def test_disbursement_still_uses_its_retry_budget(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
         transaction = {'id': '6179604-1'}

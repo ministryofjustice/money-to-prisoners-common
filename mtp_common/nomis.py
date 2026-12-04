@@ -22,7 +22,8 @@ from django.conf import settings
 from django.core.cache import cache
 import requests
 from requests.adapters import HTTPAdapter
-from requests.exceptions import ConnectionError, ConnectTimeout, InvalidSchema, RequestException
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, InvalidSchema, RequestException
+from requests.utils import parse_dict_header
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from mtp_common.auth import urljoin
@@ -31,7 +32,7 @@ logger = logging.getLogger('mtp')
 
 
 class CreditTransactionNotSent(RequestException):
-    """The credit POST could not reach Prison API."""
+    """The credit POST could not reach transaction processing in Prison API."""
 
 
 class Retry:
@@ -371,6 +372,13 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
         transport_error = exc.args[0] if exc.args else None
         if isinstance(transport_error, MaxRetryError) and isinstance(transport_error.reason, NewConnectionError):
             raise CreditTransactionNotSent('Could not connect to Prison API before sending the credit') from exc
+        raise
+    except HTTPError as exc:
+        response = exc.response
+        if response is not None and response.status_code == 401:
+            scheme, _, parameters = response.headers.get('WWW-Authenticate', '').partition(' ')
+            if scheme.lower() == 'bearer' and parse_dict_header(parameters).get('error') == 'invalid_token':
+                raise CreditTransactionNotSent('Prison API rejected the credit POST before processing') from exc
         raise
 
 
