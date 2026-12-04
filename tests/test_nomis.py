@@ -1,11 +1,17 @@
 import datetime
 import json
+import socket
+from unittest import mock
 
 from django.conf import settings
 from django.core import cache as django_cache
 from django.test import SimpleTestCase, override_settings
-from requests.exceptions import ConnectionError, HTTPError
+import requests
+from requests.adapters import HTTPAdapter
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError
 import responses
+from urllib3.exceptions import ProtocolError
+from urllib3.util.retry import Retry as TransportRetry
 
 from mtp_common import nomis
 from mtp_common.auth import urljoin
@@ -485,6 +491,117 @@ class CreateTransactionTestCase(BaseTestCase):
                     'client_unique_ref': 'CL123212',
                 },
             )
+
+    def test_does_not_retry_an_ambiguous_post_failure(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        connection_reset = ConnectionError(ProtocolError('Connection aborted', ConnectionResetError()))
+        for failure in (408, 500, 502, 503, 504, connection_reset):
+            with self.subTest(failure=failure), responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+                django_cache.cache.delete(nomis.Connector.TOKEN_CACHE_KEY)
+                self._mock_successful_auth_request(rsps)
+                if isinstance(failure, ConnectionError):
+                    rsps.add(responses.POST, url, body=failure)
+                else:
+                    rsps.add(responses.POST, url, status=failure)
+                rsps.add(responses.POST, url, json={'id': '6179604-1'}, status=201)
+
+                with self.assertRaises((HTTPError, ConnectionError)):
+                    nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+
+                self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
+
+    def test_authentication_failure_is_classified_before_the_credit_post(self):
+        with responses.RequestsMock() as rsps:
+            rsps.add(responses.POST, nomis.connector.hmpps_auth_token_url, status=401)
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS')
+            self.assertEqual(len(rsps.calls), 1)
+
+    def test_connect_timeout_is_classified_as_unsent_and_is_not_retried(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.POST, url, body=ConnectTimeout())
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+            self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
+
+    def test_connection_refusal_and_dns_failure_are_classified_as_unsent(self):
+        django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'test-token')
+        for error in (ConnectionRefusedError(), socket.gaierror()):
+            with self.subTest(error=error), requests.Session() as session, mock.patch(
+                'urllib3.util.connection.create_connection', side_effect=error,
+            ) as connect:
+                session.trust_env = False
+                with self.assertRaises(nomis.CreditTransactionNotSent):
+                    nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+                connect.assert_called_once()
+
+    def test_transport_that_can_retry_posts_is_rejected_before_it_sends(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with requests.Session() as session, responses.RequestsMock() as rsps:
+            session.mount(url, HTTPAdapter(max_retries=TransportRetry(total=1, allowed_methods=None)))
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+            self.assertEqual(len(rsps.calls), 0)
+
+    def test_does_not_follow_a_redirect_that_would_replay_the_post(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.POST, url, status=307, headers={'Location': f'{url}/other'})
+            with self.assertRaises(HTTPError) as error:
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+            self.assertEqual(error.exception.response.status_code, 307)
+            self.assertEqual(rsps.calls[-1].request.url, url)
+
+    def test_lookup_uses_the_original_reference_and_a_get(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions/123')
+        transaction = {'id': '6179604-1', 'amount': 1634, 'type': {'code': 'MTDS'}}
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.GET, url, json=transaction, status=200)
+            self.assertEqual(nomis.get_transaction_by_client_unique_ref('BWI', 'A1471AE', 123), transaction)
+
+    def test_unauthorized_credit_post_refreshes_authentication_for_lookup_only(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        transaction = {'id': '6179604-1', 'amount': 1634, 'type': {'code': 'MTDS'}}
+        django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'old-token')
+        with responses.RequestsMock() as rsps:
+            rsps.add(responses.POST, url, status=401)
+            self._mock_successful_auth_request(rsps, token='new-token')
+            rsps.add(responses.GET, f'{url}/123', json=transaction, status=200)
+
+            with self.assertRaises(HTTPError) as error:
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+
+            self.assertEqual(error.exception.response.status_code, 401)
+            self.assertEqual(nomis.get_transaction_by_client_unique_ref('BWI', 'A1471AE', 123), transaction)
+            self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
+            self.assertEqual(rsps.calls[-1].request.headers['Authorization'], 'Bearer new-token')
+
+    def test_verified_invalid_token_releases_credit_without_retrying_the_post(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'old-token')
+        with responses.RequestsMock() as rsps:
+            rsps.add(responses.POST, url, status=401, headers={
+                'WWW-Authenticate': 'Bearer error="invalid_token", error_description="Token expired, refresh required"',
+            })
+            with self.assertRaises(nomis.CreditTransactionNotSent):
+                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+
+            self.assertEqual([call.request.url for call in rsps.calls], [url])
+            self.assertIsNone(django_cache.cache.get(nomis.Connector.TOKEN_CACHE_KEY))
+
+    def test_disbursement_still_uses_its_retry_budget(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        transaction = {'id': '6179604-1'}
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.POST, url, status=503)
+            rsps.add(responses.POST, url, json=transaction, status=201)
+            response = nomis.create_transaction('BWI', 'A1471AE', 1634, 'd123', 'Sent to recipient', 'RELA', retries=1)
+            self.assertEqual(response, transaction)
 
 
 class GetPhotographDataTestCase(BaseTestCase):

@@ -21,11 +21,18 @@ import warnings
 from django.conf import settings
 from django.core.cache import cache
 import requests
-from requests.exceptions import ConnectionError
+from requests.adapters import HTTPAdapter
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, InvalidSchema, RequestException
+from requests.utils import parse_dict_header
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from mtp_common.auth import urljoin
 
 logger = logging.getLogger('mtp')
+
+
+class CreditTransactionNotSent(RequestException):
+    """The credit POST could not reach transaction processing in Prison API."""
 
 
 class Retry:
@@ -111,24 +118,25 @@ def request_retry(
 
 class AuthenticatedRetry(Retry):
     """
-    A subclass of Retry that deletes the HMPPS Auth token from the cache and instructs
-    the caller to retry again if the status code of the response is 401.
+    A subclass of Retry that deletes the HMPPS Auth token from the cache after a 401
+    and can retry the request with a fresh token.
 
     This is to cache the (hopefully) rare case where the cached token is not valid.
     """
-    def __init__(self, connector, *args, **kwargs):
+    def __init__(self, connector, *args, retry_on_unauthorized=True, **kwargs):
         self.connector = connector
+        self.retry_on_unauthorized = retry_on_unauthorized
         super().__init__(*args, **kwargs)
 
     def should_retry(self, exception=None, response=None):
         """
-        If we haven't retried yet and response.status_code == 401, delete the cached token and retry again.
+        Invalidate the cached token after an initial 401 before deciding whether to retry.
         """
         if self.retry_count == 0:
             if response is not None and response.status_code == 401:
                 logger.warning('Deleting the cached HMPPS Auth token because of a 401 response')
                 cache.delete(self.connector.TOKEN_CACHE_KEY)
-                return True
+                return self.retry_on_unauthorized
         return super().should_retry(exception=exception, response=response)
 
     def before_retrying(self, request_kwargs):
@@ -173,7 +181,10 @@ class Connector:
             'Authorization': f'Bearer {bearer_token}',
         }
 
-    def request(self, verb, path, params=None, json=None, timeout=30, retries=0, session=None):
+    def request(
+        self, verb, path, params=None, json=None, timeout=30, retries=0, session=None,
+        allow_redirects=True, headers=None,
+    ):
         """
         Makes a request call to Prison API (i.e. NOMIS).
         You probably want to use the `get` or the `post` methods instead.
@@ -186,13 +197,16 @@ class Connector:
             urljoin(self.base_url, path, trailing_slash=False),
             retries=retries,
             session=session,
-            headers=self.build_request_api_headers(),
+            headers=self.build_request_api_headers() if headers is None else headers,
             timeout=timeout,
             params=params,
             json=json,
+            allow_redirects=allow_redirects,
         )
 
         response.raise_for_status()
+        if not allow_redirects and 300 <= response.status_code < 400:
+            raise requests.HTTPError('Unexpected redirect from Prison API', response=response)
 
         if response.status_code != requests.codes.no_content:
             return response.json()
@@ -324,7 +338,7 @@ def get_transaction_history(prison_id, prisoner_number, account_code,
 
 def create_transaction(prison_id, prisoner_number, amount, record_id,
                        description, transaction_type, retries=0, session=None):
-
+    """Create a transaction. Cashbook credit writes cannot retry ambiguous failures."""
     data = {
         'type': transaction_type,
         'description': description,
@@ -332,13 +346,60 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
         'client_transaction_id': str(record_id),
         'client_unique_ref': str(record_id)
     }
-    return connector.post(
-        '/prison/{prison_id}/offenders/{prisoner_number}/transactions'.format(
+    path = '/prison/{prison_id}/offenders/{prisoner_number}/transactions'.format(
+        prison_id=quote_plus(prison_id), prisoner_number=quote_plus(prisoner_number),
+    )
+    if transaction_type != 'MTDS':
+        return connector.post(path, data, retries=retries, session=session)
+
+    if session is not None:
+        _check_credit_session(session, urljoin(connector.base_url, path, trailing_slash=False))
+
+    try:
+        headers = connector.build_request_api_headers()
+    except (RequestException, KeyError, TypeError, ValueError) as exc:
+        raise CreditTransactionNotSent('Could not authenticate the NOMIS credit request') from exc
+
+    try:
+        return connector.request(
+            'post', path, json=data, retries=AuthenticatedRetry(connector, 0, retry_on_unauthorized=False),
+            session=session, allow_redirects=False, headers=headers,
+        )
+    except ConnectTimeout as exc:
+        raise CreditTransactionNotSent('Timed out connecting to Prison API before sending the credit') from exc
+    except ConnectionError as exc:
+        # Requests wraps connection refusal and DNS failures in this pair of urllib3 exceptions.
+        transport_error = exc.args[0] if exc.args else None
+        if isinstance(transport_error, MaxRetryError) and isinstance(transport_error.reason, NewConnectionError):
+            raise CreditTransactionNotSent('Could not connect to Prison API before sending the credit') from exc
+        raise
+    except HTTPError as exc:
+        response = exc.response
+        if response is not None and response.status_code == 401:
+            scheme, _, parameters = response.headers.get('WWW-Authenticate', '').partition(' ')
+            if scheme.lower() == 'bearer' and parse_dict_header(parameters).get('error') == 'invalid_token':
+                raise CreditTransactionNotSent('Prison API rejected the credit POST before processing') from exc
+        raise
+
+
+def _check_credit_session(session, url):
+    # A Session adapter can retry independently of request_retry. An error on a later attempt
+    # would tell us nothing about whether an earlier attempt reached Prison API.
+    try:
+        adapter = session.get_adapter(url) if type(session) is requests.Session else None
+    except InvalidSchema as exc:
+        raise CreditTransactionNotSent('No HTTP adapter is configured for Prison API') from exc
+    if type(adapter) is not HTTPAdapter or adapter.max_retries.total != 0:
+        raise CreditTransactionNotSent('NOMIS credit POSTs require a standard HTTP adapter with retries disabled')
+
+
+def get_transaction_by_client_unique_ref(prison_id, prisoner_number, record_id, session=None):
+    return connector.get(
+        '/prison/{prison_id}/offenders/{prisoner_number}/transactions/{record_id}'.format(
             prison_id=quote_plus(prison_id),
-            prisoner_number=quote_plus(prisoner_number)
+            prisoner_number=quote_plus(prisoner_number),
+            record_id=quote_plus(str(record_id)),
         ),
-        data,
-        retries=retries,
         session=session,
     )
 
