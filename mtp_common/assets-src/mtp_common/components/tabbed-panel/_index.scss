@@ -58,8 +58,8 @@ $mtp-tabbed-panel-style: govuk !default;
       }
 
       &.govuk-error-message {
-        border-color: govuk-colour('light-grey');
-        background: govuk-colour('light-grey');
+        border-color: govuk-colour('black', $variant: 'tint-95');
+        background: govuk-colour('black', $variant: 'tint-95');
       }
 
       &:focus {
@@ -131,7 +131,7 @@ $mtp-tabbed-panel-style: govuk !default;
       display: inline-block;
       margin-right: $tab-spacing;
       padding: ($tab-spacing * 2) ($tab-spacing * 4);
-      background-color: govuk-colour('light-grey');
+      background-color: govuk-colour('black', $variant: 'tint-95');
       color: $govuk-text-colour;
 
       @include govuk-media-query($until: tablet) {

@@ -1,12 +1,15 @@
 .mtp-header-user-menu {
-  float: right;
-
-  @include govuk-media-query($from: tablet) {
-    margin-top: govuk-spacing(2);
-  }
+  flex: 0 0 auto;
 
   a {
-    @extend .govuk-header__link;
+    @include govuk-link-style-inverse;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+      text-decoration-thickness: 3px;
+    }
+
     display: inline-block;
     font-weight: bold;
   }

@@ -1,9 +1,12 @@
 // based on https://github.com/ministryofjustice/prisonstaffhub/blob/2b9b511e758e13e6ef3290c1c1f3db3748339ce1/sass/components/_card.scss
 
+@use 'sass:color';
+
 $mtp-card-border-width: 1px;
 $mtp-card-border-bottom-width: govuk-spacing(1);
 $mtp-card-border-hover-color: $govuk-border-colour;
-$mtp-card-border-color: govuk-tint($mtp-card-border-hover-color, 50%);
+// $govuk-border-colour is a CSS variable now so can't be mixed here
+$mtp-card-border-color: color.mix(govuk-colour('white'), govuk-colour('black', $variant: 'tint-80'), 50%);
 
 .mtp-card {
   box-sizing: border-box;
