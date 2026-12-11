@@ -1,10 +1,10 @@
 {% load i18n %}
 {% load static %}
 
-<header class="govuk-header" data-module="govuk-header">
+<header class="govuk-header">
   <div class="govuk-header__container govuk-width-container">
     <div class="govuk-header__logo">
-      <a href="{{ homepage_url }}" class="govuk-header__link govuk-header__link--homepage" title="{{ logo_link_title }}">
+      <a href="{{ homepage_url }}" class="govuk-header__homepage-link" title="{{ logo_link_title }}">
         {% if moj_internal_site %}
           <svg class="govuk-header__logotype" focusable="false" role="img" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 32" width="150" height="32" aria-label="HMPPS">
             <title>HMPPS</title>
@@ -16,24 +16,19 @@
       </a>
     </div>
 
-    <div class="govuk-header__content">
-      {% if proposition_title %}
-        <a href="{{ home_url }}" class="govuk-header__link govuk-header__service-name">
-          {{ proposition_title }}
-        </a>
-      {% endif %}
-
-      {% if moj_internal_site %}
+    {% if moj_internal_site %}
+      <div class="mtp-header__content">
+        {% if proposition_title %}
+          <a href="{{ home_url }}" class="mtp-header__service-name">
+            {{ proposition_title }}
+          </a>
+        {% endif %}
         {% include 'mtp_common/components/header-user-menu.html' %}
-      {% else %}
-        {% include 'govuk-frontend/components/header-proposition-links.html' %}
-      {% endif %}
-    </div>
+      </div>
 
-    {% block after_proposition %}
-      {% if moj_internal_site %}
+      {% block after_proposition %}
         {% include 'mtp_common/components/header-app-links.html' %}
-      {% endif %}
-    {% endblock %}
+      {% endblock %}
+    {% endif %}
   </div>
 </header>

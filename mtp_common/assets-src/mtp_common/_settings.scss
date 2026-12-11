@@ -4,3 +4,15 @@ $mtp-grid-widths: (
 ) !default;
 
 $govuk-grid-widths: map-merge($govuk-grid-widths, $mtp-grid-widths);
+
+// Deprecated alias – govuk-frontend 6 dropped this. Use govuk-functional-colour('template-background')
+$govuk-canvas-background-colour: govuk-functional-colour('template-background') !default;
+
+// Deprecated – govuk-frontend 6 dropped these. Use color.mix with govuk-colour('white' / 'black')
+@function govuk-tint($colour, $percentage) {
+  @return mix(govuk-colour('white'), $colour, $percentage);
+}
+
+@function govuk-shade($colour, $percentage) {
+  @return mix(govuk-colour('black'), $colour, $percentage);
+}

@@ -31,7 +31,6 @@ install_requires = [
     'opencensus-ext-django~=0.8',
     'prometheus-client~=0.23',
     'sentry-sdk~=2.42',
-    'libsass~=0.23',
     'uWSGI~=2.0.31',
 
     # moj-built dependencies (should be locked versions)

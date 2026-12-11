@@ -19,10 +19,11 @@
     "@eslint/js": "~10.0",
     "eslint": "~10.5",
     "globals": "~17.6",
+    "sass": "~1.109",
     "sass-lint": "~1.13"
   },
   "dependencies": {
-    "govuk-frontend": "~5.13",
+    "govuk-frontend": "~6.6",
     "jquery": "~3.7",
     "js-cookie": "~3.0",
     "mailcheck": "~1.1",

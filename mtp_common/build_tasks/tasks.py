@@ -1,5 +1,6 @@
 import functools
 import os
+import shlex
 import sys
 import threading
 
@@ -190,30 +191,30 @@ def bundle_stylesheets(context: Context, production_bundle=False):
     """
     Compiles stylesheets
     """
-    import sass  # provided by libsass
-
     def make_output_file(css_path):
         css_name = os.path.basename(css_path)
         base_name = os.path.splitext(css_name)[0]
         return os.path.join(context.app.scss_build_path, f'{base_name}.css')
 
-    output_style = 'compressed' if production_bundle else 'nested'
-    include_paths = list(context.app.scss_include_paths)
+    args = ['--style', 'compressed' if production_bundle else 'expanded', '--no-source-map']
+    for include_path in context.app.scss_include_paths:
+        args.extend(['--load-path', shlex.quote(include_path)])
+    # third-party (govuk-frontend) deprecation warnings are not actionable here
+    args.append('--quiet-deps')
+    # apps still use @import to consume mtp_common; silence until they migrate to @use
+    args.extend(['--silence-deprecation', 'import,global-builtin,color-functions'])
+    if not context.use_colour:
+        args.append('--no-color')
 
     return_code = 0
     for source_file in context.app.scss_source_file_set.paths_for_shell(separator=None):
+        source_file = shlex.split(source_file)[0]  # paths_for_shell quotes
         context.info(f'Building {source_file}')
         out_file = make_output_file(source_file)
+        os.makedirs(os.path.dirname(out_file), exist_ok=True)
         try:
-            css = sass.compile(
-                filename=source_file,
-                include_paths=include_paths,
-                output_style=output_style,
-            )
-            os.makedirs(os.path.dirname(out_file), exist_ok=True)
-            with open(out_file, 'w', encoding='utf-8') as f:
-                f.write(css)
-        except Exception as e:
+            context.node_tool('sass', *args, shlex.quote(source_file), shlex.quote(out_file))
+        except TaskError as e:
             context.error(f'Failed building {source_file}: {e}')
             return_code = return_code or 1
 

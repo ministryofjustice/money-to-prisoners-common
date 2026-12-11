@@ -6,13 +6,13 @@ $mtp-sub-navigation-height: 50px;
 $mtp-sub-navigation-current-page-border-size: $govuk-border-width;  // TODO: or $govuk-border-width-narrow
 
 .mtp-sub-navigation__container {
-  background-color: $govuk-canvas-background-colour;
+  background-color: govuk-functional-colour('template-background');
 }
 
 .mtp-sub-navigation {
   box-sizing: border-box;
   width: 100%;
-  background-color: $govuk-canvas-background-colour;
+  background-color: govuk-functional-colour('template-background');
   @include govuk-font(19, $weight: bold);
 }
 
