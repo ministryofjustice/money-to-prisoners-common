@@ -15,16 +15,18 @@ If in future we need to consume other HMPPS apis, it may make sense to split thi
 import base64
 import datetime
 import logging
+import ssl
 from urllib.parse import quote_plus
 import warnings
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.core.cache import cache
 import requests
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, InvalidSchema, RequestException
 from requests.utils import parse_dict_header
-from urllib3.exceptions import MaxRetryError, NewConnectionError
+from urllib3.exceptions import MaxRetryError, NewConnectionError, SSLError as TransportSSLError
 
 from mtp_common.auth import urljoin
 
@@ -338,7 +340,12 @@ def get_transaction_history(prison_id, prisoner_number, account_code,
 
 def create_transaction(prison_id, prisoner_number, amount, record_id,
                        description, transaction_type, retries=0, session=None):
-    """Create a transaction. Cashbook credit writes cannot retry ambiguous failures."""
+    """Create a transaction using the caller's retry policy."""
+    path, data = _transaction_request(prison_id, prisoner_number, amount, record_id, description, transaction_type)
+    return connector.post(path, data, retries=retries, session=session)
+
+
+def _transaction_request(prison_id, prisoner_number, amount, record_id, description, transaction_type):
     data = {
         'type': transaction_type,
         'description': description,
@@ -349,8 +356,12 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
     path = '/prison/{prison_id}/offenders/{prisoner_number}/transactions'.format(
         prison_id=quote_plus(prison_id), prisoner_number=quote_plus(prisoner_number),
     )
-    if transaction_type != 'MTDS':
-        return connector.post(path, data, retries=retries, session=session)
+    return path, data
+
+
+def create_credit_transaction(prison_id, prisoner_number, amount, record_id, description, session=None):
+    """Send one Cashbook credit POST, without retrying or following redirects."""
+    path, data = _transaction_request(prison_id, prisoner_number, amount, record_id, description, 'MTDS')
 
     if session is not None:
         _check_credit_session(session, urljoin(connector.base_url, path, trailing_slash=False))
@@ -368,9 +379,7 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
     except ConnectTimeout as exc:
         raise CreditTransactionNotSent('Timed out connecting to Prison API before sending the credit') from exc
     except ConnectionError as exc:
-        # Requests wraps connection refusal and DNS failures in this pair of urllib3 exceptions.
-        transport_error = exc.args[0] if exc.args else None
-        if isinstance(transport_error, MaxRetryError) and isinstance(transport_error.reason, NewConnectionError):
+        if _credit_connection_not_established(exc):
             raise CreditTransactionNotSent('Could not connect to Prison API before sending the credit') from exc
         raise
     except HTTPError as exc:
@@ -382,15 +391,24 @@ def create_transaction(prison_id, prisoner_number, amount, record_id,
         raise
 
 
+def _credit_connection_not_established(error):
+    cause = error.args[0] if error.args else None
+    if isinstance(cause, MaxRetryError):
+        cause = cause.reason
+    if isinstance(cause, TransportSSLError) and cause.args:
+        cause = cause.args[0]
+    return isinstance(cause, (NewConnectionError, ssl.SSLCertVerificationError))
+
+
 def _check_credit_session(session, url):
     # A Session adapter can retry independently of request_retry. An error on a later attempt
     # would tell us nothing about whether an earlier attempt reached Prison API.
     try:
         adapter = session.get_adapter(url) if type(session) is requests.Session else None
     except InvalidSchema as exc:
-        raise CreditTransactionNotSent('No HTTP adapter is configured for Prison API') from exc
+        raise ImproperlyConfigured('No HTTP adapter is configured for Prison API') from exc
     if type(adapter) is not HTTPAdapter or adapter.max_retries.total != 0:
-        raise CreditTransactionNotSent('NOMIS credit POSTs require a standard HTTP adapter with retries disabled')
+        raise ImproperlyConfigured('NOMIS credit POSTs require a standard HTTP adapter with retries disabled')
 
 
 def get_transaction_by_client_unique_ref(prison_id, prisoner_number, record_id, session=None):

@@ -1,16 +1,18 @@
 import datetime
 import json
 import socket
+import ssl
 from unittest import mock
 
 from django.conf import settings
 from django.core import cache as django_cache
+from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 import requests
 from requests.adapters import HTTPAdapter
-from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError
+from requests.exceptions import ConnectionError, ConnectTimeout, HTTPError, SSLError
 import responses
-from urllib3.exceptions import ProtocolError
+from urllib3.exceptions import MaxRetryError, ProtocolError, SSLError as TransportSSLError
 from urllib3.util.retry import Retry as TransportRetry
 
 from mtp_common import nomis
@@ -506,7 +508,7 @@ class CreateTransactionTestCase(BaseTestCase):
                 rsps.add(responses.POST, url, json={'id': '6179604-1'}, status=201)
 
                 with self.assertRaises((HTTPError, ConnectionError)):
-                    nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+                    nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
 
                 self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
 
@@ -514,7 +516,7 @@ class CreateTransactionTestCase(BaseTestCase):
         with responses.RequestsMock() as rsps:
             rsps.add(responses.POST, nomis.connector.hmpps_auth_token_url, status=401)
             with self.assertRaises(nomis.CreditTransactionNotSent):
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS')
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
             self.assertEqual(len(rsps.calls), 1)
 
     def test_connect_timeout_is_classified_as_unsent_and_is_not_retried(self):
@@ -523,7 +525,7 @@ class CreateTransactionTestCase(BaseTestCase):
             self._mock_successful_auth_request(rsps)
             rsps.add(responses.POST, url, body=ConnectTimeout())
             with self.assertRaises(nomis.CreditTransactionNotSent):
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
             self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
 
     def test_connection_refusal_and_dns_failure_are_classified_as_unsent(self):
@@ -534,16 +536,30 @@ class CreateTransactionTestCase(BaseTestCase):
             ) as connect:
                 session.trust_env = False
                 with self.assertRaises(nomis.CreditTransactionNotSent):
-                    nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+                    nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', session=session)
                 connect.assert_called_once()
 
     def test_transport_that_can_retry_posts_is_rejected_before_it_sends(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
         with requests.Session() as session, responses.RequestsMock() as rsps:
             session.mount(url, HTTPAdapter(max_retries=TransportRetry(total=1, allowed_methods=None)))
-            with self.assertRaises(nomis.CreditTransactionNotSent):
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', session=session)
+            with self.assertRaises(ImproperlyConfigured):
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', session=session)
             self.assertEqual(len(rsps.calls), 0)
+
+    def test_only_certificate_verification_failures_are_classified_as_unsent(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        for cause, expected in (
+            (ssl.SSLCertVerificationError(), nomis.CreditTransactionNotSent),
+            (ssl.SSLError(), SSLError),
+        ):
+            with self.subTest(cause=type(cause)), responses.RequestsMock() as rsps:
+                django_cache.cache.delete(nomis.Connector.TOKEN_CACHE_KEY)
+                self._mock_successful_auth_request(rsps)
+                rsps.add(responses.POST, url, body=SSLError(MaxRetryError(None, url, TransportSSLError(cause))))
+                with self.assertRaises(expected):
+                    nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
+                self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
 
     def test_does_not_follow_a_redirect_that_would_replay_the_post(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
@@ -551,7 +567,7 @@ class CreateTransactionTestCase(BaseTestCase):
             self._mock_successful_auth_request(rsps)
             rsps.add(responses.POST, url, status=307, headers={'Location': f'{url}/other'})
             with self.assertRaises(HTTPError) as error:
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
             self.assertEqual(error.exception.response.status_code, 307)
             self.assertEqual(rsps.calls[-1].request.url, url)
 
@@ -573,14 +589,14 @@ class CreateTransactionTestCase(BaseTestCase):
             rsps.add(responses.GET, f'{url}/123', json=transaction, status=200)
 
             with self.assertRaises(HTTPError) as error:
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
 
             self.assertEqual(error.exception.response.status_code, 401)
             self.assertEqual(nomis.get_transaction_by_client_unique_ref('BWI', 'A1471AE', 123), transaction)
             self.assertEqual([call.request.url for call in rsps.calls].count(url), 1)
             self.assertEqual(rsps.calls[-1].request.headers['Authorization'], 'Bearer new-token')
 
-    def test_verified_invalid_token_releases_credit_without_retrying_the_post(self):
+    def test_verified_invalid_token_is_classified_before_processing_without_retrying(self):
         url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
         django_cache.cache.set(nomis.Connector.TOKEN_CACHE_KEY, 'old-token')
         with responses.RequestsMock() as rsps:
@@ -588,7 +604,7 @@ class CreateTransactionTestCase(BaseTestCase):
                 'WWW-Authenticate': 'Bearer error="invalid_token", error_description="Token expired, refresh required"',
             })
             with self.assertRaises(nomis.CreditTransactionNotSent):
-                nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+                nomis.create_credit_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender')
 
             self.assertEqual([call.request.url for call in rsps.calls], [url])
             self.assertIsNone(django_cache.cache.get(nomis.Connector.TOKEN_CACHE_KEY))
@@ -602,6 +618,15 @@ class CreateTransactionTestCase(BaseTestCase):
             rsps.add(responses.POST, url, json=transaction, status=201)
             response = nomis.create_transaction('BWI', 'A1471AE', 1634, 'd123', 'Sent to recipient', 'RELA', retries=1)
             self.assertEqual(response, transaction)
+
+    def test_legacy_credit_call_keeps_its_retry_policy(self):
+        url = build_prison_api_v1_url('/prison/BWI/offenders/A1471AE/transactions')
+        with responses.RequestsMock() as rsps:
+            self._mock_successful_auth_request(rsps)
+            rsps.add(responses.POST, url, status=503)
+            rsps.add(responses.POST, url, json={'id': '6179604-1'}, status=201)
+            result = nomis.create_transaction('BWI', 'A1471AE', 1634, '123', 'Sent by sender', 'MTDS', retries=1)
+            self.assertEqual(result, {'id': '6179604-1'})
 
 
 class GetPhotographDataTestCase(BaseTestCase):
