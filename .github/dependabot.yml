@@ -23,11 +23,6 @@ updates:
       - /
       - /mtp_common/templates/mtp_common/build_tasks
     ignore:
-      # govuk-frontend 6.x requires Dart Sass; the build uses LibSass. Pin to 5.x
-      # until bundle_stylesheets is migrated to Dart Sass.
-      - dependency-name: govuk-frontend
-        versions:
-          - '>=6'
       # jquery 4.x is ESM-only: webpack's ProvidePlugin binds `$` to the module
       # namespace object (not the function) so `$(...)` throws `$ is not a function`,
       # and 4.0 removed APIs still used across the apps ($.proxy, $.isArray, $.trim,

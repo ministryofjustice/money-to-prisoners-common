@@ -1,4 +1,6 @@
-$mtp-table-row-highlight-colour: govuk-tint(govuk-colour('light-blue'), 90%) !default;
+@use 'sass:color';
+
+$mtp-table-row-highlight-colour: color.mix(govuk-colour('white'), govuk-colour('blue', $variant: 'tint-25'), 90%) !default;
 
 // used for data-heavy tables
 .mtp-table {

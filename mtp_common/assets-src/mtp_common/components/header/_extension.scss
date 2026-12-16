@@ -1,38 +1,56 @@
+// govuk-frontend's header is only a logo now, so the staff layout lives here
 .mtp-internal-site {
+  .govuk-header {
+    border-bottom: 10px solid govuk-functional-colour('brand');
+    background: govuk-colour('black');
+  }
+
+  .govuk-header__container {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .govuk-header__logo {
+    flex: 0 0 100%;
+  }
+
+  .mtp-header__content {
+    display: flex;
+    flex: 1 1 100%;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-bottom: govuk-spacing(2);
+  }
+
+  .mtp-header__service-name {
+    @include govuk-font($size: 24, $weight: bold);
+    @include govuk-link-style-inverse;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+      text-decoration-thickness: 3px;
+    }
+  }
+
   @include govuk-media-query($from: tablet) {
     .govuk-header__logotype {
       top: -2px;
     }
 
-    .govuk-header__content {
-      margin-top: 2px;
-    }
-  }
-
-  .govuk-header__link--homepage {
-    box-shadow: none;
-
-    &:hover, &:active, &:focus { // NB: hover & active are already like this
-      $govuk-header-link-underline-thickness: 3px;
-      margin-bottom: $govuk-header-link-underline-thickness * -1;
-      border-bottom: $govuk-header-link-underline-thickness solid govuk-colour('white');
-      background: govuk-colour('black');
-    }
-
-    &:focus {
-      background: $govuk-focus-colour;
-      color: govuk-colour('black');
-      border-color: $govuk-focus-colour;
+    .mtp-header__content {
+      padding-top: govuk-spacing(2);
     }
   }
 
   @include govuk-media-query($from: desktop) {
     .govuk-header__logo {
-      width: 25%;
+      flex-basis: 25%;
     }
 
-    .govuk-header__content {
-      width: 75%;
+    .mtp-header__content {
+      flex-basis: 75%;
     }
   }
 
@@ -41,11 +59,7 @@
       display: none;
     }
 
-    .govuk-header__content {
-      padding-left: 0;
-    }
-
-    .govuk-header__service-name::before {
+    .mtp-header__service-name::before {
       content: 'HMPPS ';
     }
   }

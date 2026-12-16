@@ -1,5 +1,5 @@
 .mtp-header-app-links {
-  clear: left;
+  flex: 0 0 100%;
   padding-top: govuk-spacing(1);
 
   ul {
@@ -37,7 +37,8 @@
       $govuk-header-border-width: govuk-spacing(2);
 
       background-color: $govuk-body-background-colour;
-      color: $govuk-text-colour;
+      // header text colour variable is white
+      color: govuk-colour('black');
       box-shadow: 0 0 $govuk-body-background-colour, 0 $govuk-header-border-width $govuk-body-background-colour;
 
       &:focus {

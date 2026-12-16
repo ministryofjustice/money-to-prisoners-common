@@ -40,7 +40,7 @@
   width: 100%;
   height: 100%;
   content: ' ';
-  background: $govuk-canvas-background-colour;
+  background: govuk-functional-colour('template-background');
   opacity: 0.75;
   -moz-user-select: none;
   -ms-user-select: none;
